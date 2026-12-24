@@ -18,6 +18,11 @@
   button.secondary { background:#333; }
   button:disabled { opacity:.45; }
   #status { font-size:14px; color:#9ad29a; min-height:18px; text-align:center; }
+  .row { display:flex; gap:10px; width:280px; }
+  .row button { flex:1; width:auto; font-size:15px; padding:12px 8px; }
+  label.limit { font-size:15px; color:#ccc; display:flex; align-items:center; gap:8px; }
+  label.limit input { width:70px; font-size:17px; padding:8px; border-radius:10px; border:1px solid #444;
+                      background:#222; color:#fff; text-align:center; }
 </style>
 </head>
 <body>
@@ -29,6 +34,14 @@
   <button id="startBtn">1. Start compass</button>
   <button id="pipBtn" disabled>2. Float on top</button>
   <button id="stopBtn" class="secondary" disabled>Stop</button>
+
+  <div class="row">
+    <button id="setHomeBtn" class="secondary">Set current spot as home</button>
+    <button id="clearHomeBtn" class="secondary">Clear home</button>
+  </div>
+  <label class="limit">Flag over
+    <input id="limitInput" type="number" min="1" step="1" inputmode="numeric"> miles from home
+  </label>
 
   <div id="status"></div>
 
@@ -46,12 +59,126 @@
   const pipBtn = document.getElementById('pipBtn');
   const stopBtn = document.getElementById('stopBtn');
   const statusEl = document.getElementById('status');
+  const setHomeBtn = document.getElementById('setHomeBtn');
+  const clearHomeBtn = document.getElementById('clearHomeBtn');
+  const limitInput = document.getElementById('limitInput');
 
   let heading = null;        // degrees, 0 = North
   let smooth = null;         // smoothed heading for drawing
   let running = false;
   let stream = null;
   let lastSensorTime = 0;
+
+  // --- Home feature (coordinates live only in this phone's localStorage) ---
+  let home = null;
+  try { home = JSON.parse(localStorage.getItem('fc_home') || 'null'); } catch (e) { home = null; }
+  if (!home || typeof home.lat !== 'number' || typeof home.lon !== 'number') home = null;
+  let limitMi = parseFloat(localStorage.getItem('fc_limit_mi'));
+  if (!isFinite(limitMi) || limitMi <= 0) limitMi = 48;
+  limitInput.value = limitMi;
+
+  let pos = null;              // {lat, lon} latest GPS fix
+  let lastFixTime = 0;
+  let gpsDenied = false;
+  let watchId = null;
+  let routeMi = null;          // driving miles from OSRM
+  let routeIsRoad = false;
+  let lastRouteTime = 0;
+  let lastRoutePos = null;
+  let routeInFlight = false;
+
+  const toRad = d => d * Math.PI / 180;
+  function haversineMi(a, b) {
+    const R = 3958.8, dLat = toRad(b.lat - a.lat), dLon = toRad(b.lon - a.lon);
+    const x = Math.sin(dLat/2)**2 + Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLon/2)**2;
+    return 2 * R * Math.asin(Math.sqrt(x));
+  }
+  function bearingDeg(a, b) {
+    const dLon = toRad(b.lon - a.lon);
+    const y = Math.sin(dLon) * Math.cos(toRad(b.lat));
+    const x = Math.cos(toRad(a.lat)) * Math.sin(toRad(b.lat)) -
+              Math.sin(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.cos(dLon);
+    return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+  }
+  function gpsPaused() {
+    return gpsDenied || !pos || (running && performance.now() - lastFixTime > 45000);
+  }
+
+  async function refreshRoute(force) {
+    if (!home || !pos || routeInFlight) return;
+    const moved = lastRoutePos ? haversineMi(lastRoutePos, pos) : Infinity;
+    if (!force && performance.now() - lastRouteTime < 60000 && moved <= 0.5) return;
+    routeInFlight = true;
+    const from = { lat: pos.lat, lon: pos.lon };
+    try {
+      const url = 'https://router.project-osrm.org/route/v1/driving/' +
+        from.lon + ',' + from.lat + ';' + home.lon + ',' + home.lat + '?overview=false';
+      const res = await fetch(url);
+      const data = await res.json();
+      if (!data.routes || !data.routes.length) throw new Error('no route');
+      routeMi = data.routes[0].distance / 1609.344;
+      routeIsRoad = true;
+    } catch (e) {
+      routeMi = haversineMi(from, home);
+      routeIsRoad = false;
+    } finally {
+      routeInFlight = false;
+      lastRouteTime = performance.now();
+      lastRoutePos = from;
+    }
+  }
+
+  function onPos(p) {
+    pos = { lat: p.coords.latitude, lon: p.coords.longitude };
+    lastFixTime = performance.now();
+    gpsDenied = false;
+    refreshRoute(false);
+  }
+  function onPosErr(err) {
+    if (err && err.code === 1) gpsDenied = true;   // permission denied
+  }
+  function startGps() {
+    if (!navigator.geolocation || watchId !== null) return;
+    watchId = navigator.geolocation.watchPosition(onPos, onPosErr,
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+  }
+  function stopGps() {
+    if (watchId !== null && navigator.geolocation) navigator.geolocation.clearWatch(watchId);
+    watchId = null;
+  }
+
+  setHomeBtn.addEventListener('click', () => {
+    if (!navigator.geolocation) { setStatus('GPS is not available on this phone.'); return; }
+    setStatus('Reading GPS…');
+    navigator.geolocation.getCurrentPosition(p => {
+      home = { lat: p.coords.latitude, lon: p.coords.longitude };
+      try { localStorage.setItem('fc_home', JSON.stringify(home)); } catch (e) {}
+      pos = { lat: home.lat, lon: home.lon };
+      lastFixTime = performance.now(); gpsDenied = false;
+      routeMi = null; refreshRoute(true);
+      setStatus('Home saved on this phone only.');
+      if (!running) draw();
+    }, err => {
+      gpsDenied = err && err.code === 1;
+      setStatus('Could not read GPS. Allow location access and try again.');
+      if (!running) draw();
+    }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+  });
+  clearHomeBtn.addEventListener('click', () => {
+    home = null; routeMi = null; lastRoutePos = null;
+    try { localStorage.removeItem('fc_home'); } catch (e) {}
+    setStatus('Home cleared.');
+    if (!running) draw();
+  });
+  limitInput.addEventListener('change', () => {
+    const v = parseFloat(limitInput.value);
+    if (isFinite(v) && v > 0) {
+      limitMi = v;
+      try { localStorage.setItem('fc_limit_mi', String(v)); } catch (e) {}
+    }
+    limitInput.value = limitMi;
+    if (!running) draw();
+  });
 
   const DIRS = ['N','NE','E','SE','S','SW','W','NW'];
   const dirName = h => DIRS[Math.round(h / 45) % 8];
@@ -142,6 +269,52 @@
       ctx.fillText(Math.round(h) + '°', cx, cy + 58);
     }
 
+    // --- Home: green arrow + distance + over-limit flag (on canvas, so PiP shows it) ---
+    if (home) {
+      if (gpsPaused()) {
+        ctx.fillStyle = 'rgba(0,0,0,0.75)';
+        ctx.fillRect(40, H - 52, W - 80, 44);
+        ctx.fillStyle = '#ff8800';
+        ctx.font = 'bold 30px -apple-system, system-ui, sans-serif';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText('GPS paused', cx, H - 29);
+      } else {
+        // Green arrow pointing toward home, adjusted for phone facing
+        if (heading !== null) {
+          const rel = toRad(bearingDeg(pos, home) - h);
+          const dx = Math.sin(rel), dy = -Math.cos(rel);
+          ctx.strokeStyle = '#2ee66b'; ctx.fillStyle = '#2ee66b';
+          ctx.lineWidth = 11; ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(cx + dx * 62, cy + dy * 62);
+          ctx.lineTo(cx + dx * (R - 42), cy + dy * (R - 42));
+          ctx.stroke();
+          const tipX = cx + dx * (R - 18), tipY = cy + dy * (R - 18);
+          const px = -dy, py = dx;
+          ctx.beginPath();
+          ctx.moveTo(tipX, tipY);
+          ctx.lineTo(cx + dx * (R - 52) + px * 17, cy + dy * (R - 52) + py * 17);
+          ctx.lineTo(cx + dx * (R - 52) - px * 17, cy + dy * (R - 52) - py * 17);
+          ctx.closePath(); ctx.fill();
+        }
+        const mi = routeMi !== null ? routeMi : haversineMi(pos, home);
+        const label = routeMi !== null && routeIsRoad
+          ? 'Home: ' + mi.toFixed(1) + ' mi by road'
+          : 'Home: ' + mi.toFixed(1) + ' mi straight line';
+        ctx.fillStyle = 'rgba(0,0,0,0.75)';
+        ctx.fillRect(16, H - 52, W - 32, 44);
+        ctx.fillStyle = '#2ee66b';
+        ctx.font = 'bold 29px -apple-system, system-ui, sans-serif';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(label, cx, H - 29);
+        if (mi >= limitMi) {
+          ctx.fillStyle = '#ff8800';
+          ctx.font = 'bold 30px -apple-system, system-ui, sans-serif';
+          ctx.fillText('Over ' + limitMi + ' mi', cx, cy + 100);
+        }
+      }
+    }
+
     // Stale sensor warning
     if (heading !== null && performance.now() - lastSensorTime > 3000) {
       ctx.fillStyle = '#ff8800';
@@ -167,6 +340,7 @@
       window.addEventListener('deviceorientation', onOrient, true);
 
       running = true;
+      startGps();
       draw();
       timer = setInterval(backupTick, 100);
 
@@ -206,6 +380,7 @@
 
   function stop() {
     running = false;
+    stopGps();
     clearInterval(timer);
     window.removeEventListener('deviceorientationabsolute', onOrient, true);
     window.removeEventListener('deviceorientation', onOrient, true);
