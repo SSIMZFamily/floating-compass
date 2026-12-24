@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Floating Compass</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin:0; font-family:-apple-system, system-ui, sans-serif; background:#111; color:#eee;
+         display:flex; flex-direction:column; align-items:center; padding:20px 16px 40px; gap:14px; }
+  h1 { font-size:22px; margin:6px 0 0; }
+  p.note { font-size:14px; color:#aaa; max-width:420px; text-align:center; margin:0; line-height:1.4; }
+  canvas { width:280px; height:280px; border-radius:20px; background:#000; }
+  video { width:160px; height:160px; border-radius:12px; background:#000; }
+  button { font-size:18px; padding:14px 22px; border-radius:14px; border:0; width:280px;
+           background:#2f7cf6; color:#fff; font-weight:600; }
+  button.secondary { background:#333; }
+  button:disabled { opacity:.45; }
+  #status { font-size:14px; color:#9ad29a; min-height:18px; text-align:center; }
+</style>
+</head>
+<body>
+  <h1>Floating Compass</h1>
+  <p class="note">Tap Start, allow motion access, then tap Float. Switch to Uber and the compass stays in a small window on top.</p>
+
+  <canvas id="c" width="400" height="400"></canvas>
+
+  <button id="startBtn">1. Start compass</button>
+  <button id="pipBtn" disabled>2. Float on top</button>
+  <button id="stopBtn" class="secondary" disabled>Stop</button>
+
+  <div id="status"></div>
+
+  <p class="note">Preview of the floating video:</p>
+  <video id="v" playsinline muted autoplay></video>
+
+  <p class="note">Tip: if the needle freezes after you switch apps, iPhone has paused the sensor in the background. Come back to this page for a second and it starts again.</p>
+
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  const video = document.getElementById('v');
+  const startBtn = document.getElementById('startBtn');
+  const pipBtn = document.getElementById('pipBtn');
+  const stopBtn = document.getElementById('stopBtn');
+  const statusEl = document.getElementById('status');
+
+  let heading = null;        // degrees, 0 = North
+  let smooth = null;         // smoothed heading for drawing
+  let running = false;
+  let stream = null;
+  let lastSensorTime = 0;
+
+  const DIRS = ['N','NE','E','SE','S','SW','W','NW'];
+  const dirName = h => DIRS[Math.round(h / 45) % 8];
+
+  function setStatus(t) { statusEl.textContent = t; }
+
+  function onOrient(e) {
+    let h = null;
+    if (typeof e.webkitCompassHeading === 'number') {
+      h = e.webkitCompassHeading;                 // iPhone: true compass heading
+    } else if (e.absolute && typeof e.alpha === 'number') {
+      h = (360 - e.alpha) % 360;                   // Android fallback
+    }
+    if (h !== null && !isNaN(h)) {
+      heading = h;
+      lastSensorTime = performance.now();
+    }
+  }
+
+  function angleLerp(a, b, t) {
+    let d = ((b - a + 540) % 360) - 180;
+    return (a + d * t + 360) % 360;
+  }
+
+  function draw() {
+    const W = canvas.width, H = canvas.height, cx = W/2, cy = H/2, R = W*0.42;
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, W, H);
+
+    if (heading !== null) {
+      smooth = smooth === null ? heading : angleLerp(smooth, heading, 0.25);
+    }
+    const h = smooth === null ? 0 : smooth;
+
+    // Rotating dial (so the top of the dial is the direction you are facing)
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(-h * Math.PI / 180);
+
+    ctx.strokeStyle = '#444';
+    ctx.lineWidth = 6;
+    ctx.beginPath(); ctx.arc(0, 0, R, 0, Math.PI*2); ctx.stroke();
+
+    for (let i = 0; i < 360; i += 15) {
+      const a = i * Math.PI / 180;
+      const long = i % 45 === 0;
+      ctx.strokeStyle = long ? '#ddd' : '#666';
+      ctx.lineWidth = long ? 5 : 3;
+      ctx.beginPath();
+      ctx.moveTo(Math.sin(a)*(R-4), -Math.cos(a)*(R-4));
+      ctx.lineTo(Math.sin(a)*(R-(long?30:18)), -Math.cos(a)*(R-(long?30:18)));
+      ctx.stroke();
+    }
+
+    ctx.font = 'bold 40px -apple-system, system-ui, sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    [['N',0,'#ff4d4d'],['E',90,'#eee'],['S',180,'#eee'],['W',270,'#eee']].forEach(([t,deg,col]) => {
+      const a = deg * Math.PI / 180;
+      ctx.fillStyle = col;
+      ctx.save();
+      ctx.translate(Math.sin(a)*(R-58), -Math.cos(a)*(R-58));
+      ctx.rotate(h * Math.PI / 180);   // keep letters upright
+      ctx.fillText(t, 0, 0);
+      ctx.restore();
+    });
+    ctx.restore();
+
+    // Fixed pointer at top = direction you are heading
+    ctx.fillStyle = '#ffcc00';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - R - 2);
+    ctx.lineTo(cx - 16, cy - R + 26);
+    ctx.lineTo(cx + 16, cy - R + 26);
+    ctx.closePath(); ctx.fill();
+
+    // Big center readout
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    if (heading === null) {
+      ctx.fillStyle = '#888';
+      ctx.font = 'bold 34px -apple-system, system-ui, sans-serif';
+      ctx.fillText('Waiting…', cx, cy);
+    } else {
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 96px -apple-system, system-ui, sans-serif';
+      ctx.fillText(dirName(h), cx, cy - 12);
+      ctx.fillStyle = '#bbb';
+      ctx.font = 'bold 36px -apple-system, system-ui, sans-serif';
+      ctx.fillText(Math.round(h) + '°', cx, cy + 58);
+    }
+
+    // Stale sensor warning
+    if (heading !== null && performance.now() - lastSensorTime > 3000) {
+      ctx.fillStyle = '#ff8800';
+      ctx.font = 'bold 24px -apple-system, system-ui, sans-serif';
+      ctx.fillText('paused', cx, H - 22);
+    }
+
+    if (running) requestAnimationFrame(draw);
+  }
+
+  // Keep drawing even if requestAnimationFrame is throttled in the background
+  let timer = null;
+  function backupTick() { if (running) draw(); }
+
+  async function start() {
+    try {
+      if (typeof DeviceOrientationEvent !== 'undefined' &&
+          typeof DeviceOrientationEvent.requestPermission === 'function') {
+        const res = await DeviceOrientationEvent.requestPermission();
+        if (res !== 'granted') { setStatus('Motion access was not allowed. Check Safari settings.'); return; }
+      }
+      window.addEventListener('deviceorientationabsolute', onOrient, true);
+      window.addEventListener('deviceorientation', onOrient, true);
+
+      running = true;
+      draw();
+      timer = setInterval(backupTick, 100);
+
+      if (!canvas.captureStream) {
+        setStatus('This browser cannot turn the compass into a video. Floating will not work here.');
+      } else {
+        stream = canvas.captureStream(20);
+        video.srcObject = stream;
+        await video.play().catch(() => {});
+        pipBtn.disabled = false;
+        setStatus('Compass running. Tap "Float on top".');
+      }
+      startBtn.disabled = true;
+      stopBtn.disabled = false;
+    } catch (err) {
+      setStatus('Could not start: ' + err.message);
+    }
+  }
+
+  async function floatPip() {
+    try {
+      if (document.pictureInPictureElement) { await document.exitPictureInPicture(); return; }
+      if (video.requestPictureInPicture) {
+        await video.requestPictureInPicture();
+      } else if (video.webkitSupportsPresentationMode &&
+                 video.webkitSupportsPresentationMode('picture-in-picture')) {
+        video.webkitSetPresentationMode('picture-in-picture');
+      } else {
+        setStatus('Picture-in-picture is not available for this video on this phone.');
+        return;
+      }
+      setStatus('Floating. Now switch to Uber.');
+    } catch (err) {
+      setStatus('Float failed: ' + err.message);
+    }
+  }
+
+  function stop() {
+    running = false;
+    clearInterval(timer);
+    window.removeEventListener('deviceorientationabsolute', onOrient, true);
+    window.removeEventListener('deviceorientation', onOrient, true);
+    if (document.pictureInPictureElement) document.exitPictureInPicture().catch(()=>{});
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    stream = null; video.srcObject = null;
+    startBtn.disabled = false; pipBtn.disabled = true; stopBtn.disabled = true;
+    setStatus('Stopped.');
+  }
+
+  startBtn.addEventListener('click', start);
+  pipBtn.addEventListener('click', floatPip);
+  stopBtn.addEventListener('click', stop);
+
+  draw();
+})();
+</script>
+</body>
+</html>
