@@ -269,49 +269,57 @@
       ctx.fillText(Math.round(h) + '°', cx, cy + 58);
     }
 
-    // --- Home: green arrow + distance + over-limit flag (on canvas, so PiP shows it) ---
-    if (home) {
-      if (gpsPaused()) {
-        ctx.fillStyle = 'rgba(0,0,0,0.75)';
-        ctx.fillRect(40, H - 52, W - 80, 44);
+    // --- Home info: ALWAYS on the dial when a home spot is saved ---
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    if (!home) {
+      ctx.fillStyle = 'rgba(0,0,0,0.75)';
+      ctx.fillRect(70, H - 56, W - 140, 48);
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 32px -apple-system, system-ui, sans-serif';
+      ctx.fillText('Set home', cx, H - 31);
+    } else if (gpsPaused()) {
+      ctx.fillStyle = 'rgba(0,0,0,0.75)';
+      ctx.fillRect(40, H - 56, W - 80, 48);
+      ctx.fillStyle = '#ff8800';
+      ctx.font = 'bold 32px -apple-system, system-ui, sans-serif';
+      ctx.fillText('GPS paused', cx, H - 31);
+    } else {
+      const bearing = bearingDeg(pos, home);
+      // Green arrow pointing toward home, adjusted for phone facing
+      if (heading !== null) {
+        const rel = toRad(bearing - h);
+        const dx = Math.sin(rel), dy = -Math.cos(rel);
+        ctx.strokeStyle = '#2ee66b'; ctx.fillStyle = '#2ee66b';
+        ctx.lineWidth = 11; ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(cx + dx * 62, cy + dy * 62);
+        ctx.lineTo(cx + dx * (R - 42), cy + dy * (R - 42));
+        ctx.stroke();
+        const tipX = cx + dx * (R - 18), tipY = cy + dy * (R - 18);
+        const px = -dy, py = dx;
+        ctx.beginPath();
+        ctx.moveTo(tipX, tipY);
+        ctx.lineTo(cx + dx * (R - 52) + px * 17, cy + dy * (R - 52) + py * 17);
+        ctx.lineTo(cx + dx * (R - 52) - px * 17, cy + dy * (R - 52) - py * 17);
+        ctx.closePath(); ctx.fill();
+      }
+      const mi = routeMi !== null ? routeMi : haversineMi(pos, home);
+      const over = mi >= limitMi;
+      const distLabel = routeMi !== null && routeIsRoad
+        ? 'Home: ' + mi.toFixed(1) + ' mi by road'
+        : 'Home: ' + mi.toFixed(1) + ' mi straight line';
+      ctx.fillStyle = 'rgba(0,0,0,0.8)';
+      ctx.fillRect(10, H - 98, W - 20, 90);
+      ctx.fillStyle = over ? '#ff8800' : '#fff';
+      ctx.font = 'bold 30px -apple-system, system-ui, sans-serif';
+      ctx.fillText(distLabel, cx, H - 74);
+      ctx.fillStyle = '#2ee66b';
+      ctx.font = 'bold 30px -apple-system, system-ui, sans-serif';
+      ctx.fillText('Home is ' + Math.round(bearing) + '\u00B0 ' + dirName(bearing), cx, H - 36);
+      if (over) {
         ctx.fillStyle = '#ff8800';
         ctx.font = 'bold 30px -apple-system, system-ui, sans-serif';
-        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText('GPS paused', cx, H - 29);
-      } else {
-        // Green arrow pointing toward home, adjusted for phone facing
-        if (heading !== null) {
-          const rel = toRad(bearingDeg(pos, home) - h);
-          const dx = Math.sin(rel), dy = -Math.cos(rel);
-          ctx.strokeStyle = '#2ee66b'; ctx.fillStyle = '#2ee66b';
-          ctx.lineWidth = 11; ctx.lineCap = 'round';
-          ctx.beginPath();
-          ctx.moveTo(cx + dx * 62, cy + dy * 62);
-          ctx.lineTo(cx + dx * (R - 42), cy + dy * (R - 42));
-          ctx.stroke();
-          const tipX = cx + dx * (R - 18), tipY = cy + dy * (R - 18);
-          const px = -dy, py = dx;
-          ctx.beginPath();
-          ctx.moveTo(tipX, tipY);
-          ctx.lineTo(cx + dx * (R - 52) + px * 17, cy + dy * (R - 52) + py * 17);
-          ctx.lineTo(cx + dx * (R - 52) - px * 17, cy + dy * (R - 52) - py * 17);
-          ctx.closePath(); ctx.fill();
-        }
-        const mi = routeMi !== null ? routeMi : haversineMi(pos, home);
-        const label = routeMi !== null && routeIsRoad
-          ? 'Home: ' + mi.toFixed(1) + ' mi by road'
-          : 'Home: ' + mi.toFixed(1) + ' mi straight line';
-        ctx.fillStyle = 'rgba(0,0,0,0.75)';
-        ctx.fillRect(16, H - 52, W - 32, 44);
-        ctx.fillStyle = '#2ee66b';
-        ctx.font = 'bold 29px -apple-system, system-ui, sans-serif';
-        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText(label, cx, H - 29);
-        if (mi >= limitMi) {
-          ctx.fillStyle = '#ff8800';
-          ctx.font = 'bold 30px -apple-system, system-ui, sans-serif';
-          ctx.fillText('Over ' + limitMi + ' mi', cx, cy + 100);
-        }
+        ctx.fillText('Over ' + limitMi + ' mi', cx, cy + 100);
       }
     }
 
@@ -395,6 +403,9 @@
   pipBtn.addEventListener('click', floatPip);
   stopBtn.addEventListener('click', stop);
 
+  if (home) startGps();
+  setInterval(() => { if (!running) draw(); }, 1000);
+  setInterval(() => { if (home && pos && !gpsPaused()) refreshRoute(false); }, 15000);
   draw();
 })();
 </script>
