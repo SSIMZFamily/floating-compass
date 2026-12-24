@@ -23,6 +23,10 @@
   label.limit { font-size:15px; color:#ccc; display:flex; align-items:center; gap:8px; }
   label.limit input { width:70px; font-size:17px; padding:8px; border-radius:10px; border:1px solid #444;
                       background:#222; color:#fff; text-align:center; }
+  .addr { display:flex; flex-direction:column; gap:10px; width:280px; }
+  .addr input { font-size:17px; padding:12px; border-radius:10px; border:1px solid #444;
+                background:#222; color:#fff; }
+  .addr button { width:280px; font-size:15px; padding:12px 8px; }
 </style>
 </head>
 <body>
@@ -38,6 +42,10 @@
   <div class="row">
     <button id="setHomeBtn" class="secondary">Set current spot as home</button>
     <button id="clearHomeBtn" class="secondary">Clear home</button>
+  </div>
+  <div class="addr">
+    <input id="homeAddressInput" type="text" placeholder="Home address" autocomplete="street-address">
+    <button id="saveAddressBtn" class="secondary">Save address as home</button>
   </div>
   <label class="limit">Flag over
     <input id="limitInput" type="number" min="1" step="1" inputmode="numeric"> miles from home
@@ -62,6 +70,8 @@
   const setHomeBtn = document.getElementById('setHomeBtn');
   const clearHomeBtn = document.getElementById('clearHomeBtn');
   const limitInput = document.getElementById('limitInput');
+  const homeAddressInput = document.getElementById('homeAddressInput');
+  const saveAddressBtn = document.getElementById('saveAddressBtn');
 
   let heading = null;        // degrees, 0 = North
   let smooth = null;         // smoothed heading for drawing
@@ -163,6 +173,44 @@
       setStatus('Could not read GPS. Allow location access and try again.');
       if (!running) draw();
     }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+  });
+  saveAddressBtn.addEventListener('click', async () => {
+    const q = homeAddressInput.value.trim();
+    if (!q) { setStatus('Type your home address first.'); return; }
+    saveAddressBtn.disabled = true;
+    setStatus('Looking up address…');
+    try {
+      const url = 'https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=us&q=' +
+        encodeURIComponent(q);
+      const res = await fetch(url);
+      const data = await res.json();
+      if (!data || !data.length) {
+        setStatus('Address not found, try adding city and state.');
+        return;
+      }
+      const place = data[0];
+      const lat = parseFloat(place.lat), lon = parseFloat(place.lon);
+      if (!isFinite(lat) || !isFinite(lon)) {
+        setStatus('Address not found, try adding city and state.');
+        return;
+      }
+      if (!confirm('Found: ' + place.display_name + '\n\nUse this as home?')) {
+        setStatus('Not saved. Check the address and try again.');
+        return;
+      }
+      home = { lat: lat, lon: lon };
+      try { localStorage.setItem('fc_home', JSON.stringify(home)); } catch (e) {}
+      homeAddressInput.value = '';
+      routeMi = null; lastRoutePos = null;
+      startGps();
+      refreshRoute(true);
+      setStatus('Home saved on this phone only.');
+      draw();
+    } catch (e) {
+      setStatus('Address lookup failed. Check your connection and try again.');
+    } finally {
+      saveAddressBtn.disabled = false;
+    }
   });
   clearHomeBtn.addEventListener('click', () => {
     home = null; routeMi = null; lastRoutePos = null;
